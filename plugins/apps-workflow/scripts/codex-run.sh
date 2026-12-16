@@ -12,13 +12,15 @@
 #   -s <サンドボックス>  Codex が実行するコマンドの許す範囲。read-only か workspace-write。
 #                        danger-full-access は受け付けない（Codex の中の操作には Claude 側のフックが効かないため）
 #   -f <ファイル>        依頼文。標準入力から codex に渡す（コマンドの引数に本文を書くと、dangerous-bash-guard が本文の語に反応して止めることがあるため）
-#   -o <ファイル>        Codex の最後の返答を書く先。codex が成功したときだけ書き換える
+#   -o <ファイル>        Codex の最後の返答を書く先。codex が成功したときだけ書き換える。
+#                        --events・依頼書・--schema・画像・--deny-read-list と同じ場所は受け付けない（別名（リンク）までは調べない）
 # 任意：
 #   -m <モデル>          --use と一緒に使うと、表のモデルを上書きする
 #   -e <effort>          --use と一緒に使うと、表の考える深さを上書きする
 #   -C <フォルダ>        Codex の作業フォルダ。既定は今いるフォルダ
 #   --schema <ファイル>  最後の返答の形を JSON Schema で縛る（codex の --output-schema）
-#   --events <ファイル>  codex が出す出来事（JSONL）を残す先。省略時は一時ファイルに書いて終わったら消す
+#   --events <ファイル>  codex が出す出来事（JSONL）を残す先。省略時は一時ファイルに書いて終わったら消す。
+#                        -o・依頼書・--schema・画像・--deny-read-list と同じ場所は受け付けない
 #   --keep-session       会話の記録を ~/.codex/sessions に残す（--ephemeral を付けない）。あとで --resume するときに付ける。
 #                        --resume した回は、--ephemeral を付けても元の会話の記録に追記される（2026-10-05 に実機で確認）
 #   --skip-git-repo-check  Git の管理外のフォルダで動かす
@@ -53,7 +55,10 @@
 #   標準出力に「結果: <パス>」「thread_id: <id>」「使用量: <JSON>」の 3 行。モデルの知らせがあれば「知らせ: <n> 件」を 4 行目に足す。
 #   Codex の返答の本文は -o のファイルにだけ書く
 #   標準エラーに、使ったモデルと出どころ、モデルの知らせの本文、codex の警告、失敗したときの理由
-# 終了コード：0 成功 / 1 codex の失敗・返答なし / 2 指定の誤り（このときは codex を呼ばないので利用枠を使わない）
+# ファイル・フォルダの指定は、Windows の Git Bash では C:\… や C:/… の形でも絶対の場所として受ける（日本語・空白入りも可）
+#
+# 終了コード：0 成功 / 1 codex を起動したあとの失敗・返答なし（codex の終了コードによらず 1。codex の終了コードは標準エラーに出す）/
+#   2 指定の誤り・読ませない場所の一覧を組み立てられない（このときは codex を呼ばないので利用枠を使わない）
 #
 # 方針の出どころ：ops の docs/2026-10-04-マルチモデル協調の採用判断.md §7「共通の土台」と §8 手順 3
 set -uo pipefail
@@ -72,11 +77,17 @@ usage_error() {
   exit 2
 }
 
-# 相対パスを、呼ばれた時点のフォルダを基準に絶対パスへ直す（-C で作業フォルダが変わっても同じファイルを指すため）
+# 相対パスを、呼ばれた時点のフォルダを基準に絶対パスへ直す（-C で作業フォルダが変わっても同じファイルを指すため）。
+# Windows の Git Bash では、C:\… や C:/… の形も絶対の場所として受け、lib-path.sh の normalize_path で /c/… の形にそろえる
+# （以前は / で始まる形しか絶対の場所と見ず、-C C:/work/app が「今いるフォルダ/C:/work/app」になっていた）。
+# 変換できなければ何も出さずに失敗を返す
 to_abs() {
-  case "$1" in
-    /*) printf '%s' "$1" ;;
-    *) printf '%s/%s' "$PWD" "$1" ;;
+  local p
+  p="$(normalize_path "$1")"
+  case "$p" in
+    "") return 1 ;;
+    /*) printf '%s' "$p" ;;
+    *) printf '%s/%s' "$PWD" "$p" ;;
   esac
 }
 
@@ -131,6 +142,7 @@ case "$sandbox" in
 esac
 [ -n "$prompt_file" ] || usage_error "-f（依頼書）は必須です"
 [ -n "$out_file" ] || usage_error "-o（結果の書き先）は必須です"
+prompt_file="$(to_abs "$prompt_file")" || usage_error "-f の場所を直せません: $prompt_file"
 if [ ! -f "$prompt_file" ] || [ ! -r "$prompt_file" ]; then
   usage_error "依頼書が読めません: $prompt_file"
 fi
@@ -138,9 +150,9 @@ fi
 if [ "${#images[@]}" -gt 0 ]; then
   [ -z "$resume_id" ] || usage_error "-i（画像）は新しく頼むときだけ使えます（--resume と一緒には使えません）"
   for i in "${!images[@]}"; do
-    img="${images[$i]}"
+    img="$(to_abs "${images[$i]}")" || usage_error "-i の場所を直せません: ${images[$i]}"
     if [ ! -f "$img" ] || [ ! -r "$img" ]; then usage_error "画像が読めません: $img"; fi
-    images[i]="$(to_abs "$img")"
+    images[i]="$img"
   done
 fi
 
@@ -161,20 +173,49 @@ fi
 [[ "$model" =~ ^[A-Za-z0-9._-]+$ ]] || usage_error "-m に使えない文字があります（指定: $model）"
 [[ -z "$resume_id" || "$resume_id" =~ ^[A-Za-z0-9._-]+$ ]] || usage_error "--resume の thread_id に使えない文字があります（指定: $resume_id）"
 
-prompt_file="$(to_abs "$prompt_file")"
-out_file="$(to_abs "$out_file")"
+out_file="$(to_abs "$out_file")" || usage_error "-o の場所を直せません: $out_file"
 [ -d "$(dirname "$out_file")" ] || usage_error "-o の置き場所のフォルダがありません: $(dirname "$out_file")"
 [ ! -d "$out_file" ] || usage_error "-o にフォルダが指定されています。ファイルのパスを指定してください: $out_file"
 if [ -n "$schema_file" ]; then
-  schema_file="$(to_abs "$schema_file")"
+  schema_file="$(to_abs "$schema_file")" || usage_error "--schema の場所を直せません: $schema_file"
   [ -f "$schema_file" ] || usage_error "--schema のファイルがありません: $schema_file"
 fi
 if [ -n "$events_file" ]; then
-  events_file="$(to_abs "$events_file")"
+  events_file="$(to_abs "$events_file")" || usage_error "--events の場所を直せません: $events_file"
   [ -d "$(dirname "$events_file")" ] || usage_error "--events の置き場所のフォルダがありません: $(dirname "$events_file")"
   [ ! -d "$events_file" ] || usage_error "--events にフォルダが指定されています。ファイルのパスを指定してください: $events_file"
 fi
-workdir="$(to_abs "${workdir:-$PWD}")"
+# -o と --events が同じ場所、またはどちらかが入力（依頼書・--schema・画像・読ませない場所の一覧）と同じ場所なら、起動の前に止める
+# （codex が出来事を書き始めると先に中身が消え、失敗したときに元の結果や入力を保てないため）。
+# 形をそろえた文字列で比べ、別名（リンク）までは調べない。Windows では /tmp/… と C:\…\Temp\… の書き方の違いでも同じ場所と分かるよう、
+# 比べる前に C:/… の形にそろえる（cygpath を 1 回だけ呼ぶ。そろえられなければ、そろえる前の形で比べる）
+if [ -n "$deny_list_file" ]; then
+  deny_list_file="$(to_abs "$deny_list_file")" || usage_error "--deny-read-list の場所を直せません: $deny_list_file"
+fi
+cmp_list=("$out_file")
+[ -z "$events_file" ] || cmp_list+=("$events_file")
+cmp_list+=("$prompt_file")
+[ -z "$schema_file" ] || cmp_list+=("$schema_file")
+[ -z "$deny_list_file" ] || cmp_list+=("$deny_list_file")
+cmp_list+=("${images[@]}")
+if is_windows_bash && conv="$(cygpath -m -l -- "${cmp_list[@]}" 2>/dev/null)"; then
+  mapfile -t conv_list <<< "$conv"
+  [ "${#conv_list[@]}" -ne "${#cmp_list[@]}" ] || cmp_list=("${conv_list[@]}")
+fi
+out_cmp="${cmp_list[0]}"
+first_input=1
+if [ -n "$events_file" ]; then
+  [ "${cmp_list[1]}" != "$out_cmp" ] || usage_error "-o と --events に同じ場所が指定されています: $out_file"
+  first_input=2
+fi
+for ((k = first_input; k < ${#cmp_list[@]}; k++)); do
+  [ "${cmp_list[k]}" != "$out_cmp" ] || usage_error "-o に入力（依頼書・--schema・画像・読ませない場所の一覧）と同じ場所が指定されています: $out_file"
+  if [ -n "$events_file" ] && [ "${cmp_list[k]}" = "${cmp_list[1]}" ]; then
+    usage_error "--events に入力（依頼書・--schema・画像・読ませない場所の一覧）と同じ場所が指定されています: $events_file"
+  fi
+done
+
+workdir="$(to_abs "${workdir:-$PWD}")" || usage_error "-C の場所を直せません: ${workdir:-$PWD}"
 [ -d "$workdir" ] || usage_error "-C のフォルダがありません: $workdir"
 workdir="$(realpath -e -- "$workdir")" || usage_error "-C のフォルダを解決できません: $workdir"
 # 読ませない場所と比べるときの形（Windows では C:/…。Linux では workdir と同じ）。移る先（cd）には workdir をそのまま使う
@@ -227,15 +268,27 @@ if [ -n "$deny_list_file" ]; then
   # Windows では、ここで C:/… の形にそろえる（Codex に渡す形。重なりと作業フォルダの確かめもこの形で比べる）。
   # Windows ではコマンドを 1 つ起こすのが遅く（1 回 50 ミリ秒ほど）、ホームの下を広げると 100 件を超えるので、
   # realpath と cygpath は全部まとめて 1 回ずつ呼ぶ（Windows の名前には改行が無いので、1 行 1 件で受け取れる）
+  # 変換は 1 件ずつ成功を確かめ、変換の前後で件数を照らす。1 件でも欠ければ codex を起動しない
+  # （読ませない場所の一部を失ったまま外部の AI を動かさないため。除外・重なりの整理より前に照らす）
   raw=()
   if is_windows_bash; then
     if [ "${#candidates[@]}" -gt 0 ]; then
-      mapfile -t raw < <(realpath -m -- "${candidates[@]}")
-      mapfile -t raw < <(cygpath -m -l -- "${raw[@]}")
+      conv="$(realpath -m -- "${candidates[@]}")" || usage_error "読ませない場所の変換（realpath）に失敗しました。codex は起動しません"
+      mapfile -t raw <<< "$conv"
+      [ "${#raw[@]}" -eq "${#candidates[@]}" ] || usage_error "読ませない場所の変換（realpath）で件数が合いません（${#candidates[@]} 件 → ${#raw[@]} 件）。codex は起動しません"
+      conv="$(cygpath -m -l -- "${raw[@]}")" || usage_error "読ませない場所の変換（cygpath）に失敗しました。codex は起動しません"
+      mapfile -t raw <<< "$conv"
     fi
   else
-    for c in "${candidates[@]}"; do raw+=("$(realpath -m -- "$c")"); done
+    for c in "${candidates[@]}"; do
+      r="$(realpath -m -- "$c")" || usage_error "読ませない場所の変換（realpath）に失敗しました: $c。codex は起動しません"
+      raw+=("$r")
+    done
   fi
+  [ "${#raw[@]}" -eq "${#candidates[@]}" ] || usage_error "読ませない場所の変換の前後で件数が合いません（${#candidates[@]} 件 → ${#raw[@]} 件）。codex は起動しません"
+  for r in "${raw[@]}"; do
+    [ -n "$r" ] || usage_error "読ませない場所の変換で空の行が出ました。codex は起動しません"
+  done
   resolved=()
   for r in "${raw[@]}"; do
     skip=0
@@ -347,8 +400,8 @@ if [ "$status" -ne 0 ] || [ ! -s "$tmp_out" ]; then
     echo "codex-run.sh: codex が失敗しました（終了コード $status）。-o のファイルは書き換えていません" >&2
   fi
   jq -rcR 'fromjson? | select(.type == "error" or .type == "turn.failed")' "$events_file" | tail -n 5 >&2
-  [ "$status" -ne 0 ] || status=1
-  exit "$status"
+  # 起動したあとの失敗は、codex の終了コードによらず 1（2 は起動前の指定の誤りだけに使う。codex の番号は上の文に残す）
+  exit 1
 fi
 
 mv "$tmp_out" "$out_file" || { echo "codex-run.sh: 結果を $out_file に置けません" >&2; exit 1; }

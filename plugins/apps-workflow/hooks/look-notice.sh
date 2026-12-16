@@ -15,10 +15,6 @@
 # 出力：知らせるときだけ JSON を stdout に出す。いつも exit 0（ブロックしない）
 set -uo pipefail
 
-# Windows の場所の書き方（C:\…）をそろえる関数 normalize_path（check-edited.sh と共通）
-# shellcheck source=/dev/null
-. "$(dirname "${BASH_SOURCE[0]}")/lib-path.sh" || { echo "look-notice: lib-path.sh を読めません" >&2; exit 0; }
-
 # 編集したファイルが、同じリポジトリの別の作業フォルダ（git worktree）か、プロジェクトの中にあれば、
 # ROOT（その作業フォルダかプロジェクトの一番上）・REL（そこからの相対パス）を決めて成功を返す。
 # どちらでもなければ失敗を返す。check-edited.sh にも同じ関数がある（あちらは別の作業フォルダかの印 WORKTREE も決める。直すときは両方）
@@ -45,8 +41,19 @@ locate_in_repo() {
 
 INPUT=$(cat)
 FILE=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
-SESSION=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 [ -n "$FILE" ] || exit 0
+
+# 下の case が扱う画面の種類でなければ、場所の変換や git の照会をせずに終える（文書の編集のたびに git を起こさないため。
+# 大文字小文字は下の case と同じく区別する。2026-12-16）
+case "$FILE" in
+  *.css|*.scss|*.sass|*.less|*.tsx|*.jsx|*.astro|*.vue|*.svelte|*.html) ;;
+  *) exit 0 ;;
+esac
+SESSION=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+
+# Windows の場所の書き方（C:\…）をそろえる関数 normalize_path（check-edited.sh と共通）
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/lib-path.sh" || { echo "look-notice: lib-path.sh を読めません" >&2; exit 0; }
 
 # Windows では C:\… と /c/… のどちらで来ても比べられるよう、ファイルとプロジェクトの場所を同じ形にそろえる（Linux では何もしない）
 FILE=$(normalize_path "$FILE")

@@ -30,10 +30,10 @@ for f in scripts/check-*.sh; do echo "== $f"; bash "$f" || exit 1; done
 ### 2. 秘密情報の混入
 
 ```bash
-git ls-files | grep -E '(^|/)(PRIVATE\.md|CLAUDE\.local\.md|\.env(\..+)?)$|\.local\.(json|md)$|(^|/)(secrets|data/private)/|(^|/)credentials\.json$|\.(pem|key|p12|keystore)$' | grep -v '\.env\.example$'
+git ls-files -z | grep -zE '(^|/)(PRIVATE\.md|CLAUDE\.local\.md|\.env(\..+)?)$|\.local\.(json|md)$|(^|/)(secrets|data/private)/|(^|/)credentials\.json$|\.(pem|key|p12|keystore)$' | grep -zv '\.env\.example$' | tr '\0' '\n'
 ```
 
-何も出力されなければ問題なし（正規表現は CI の no-secrets ジョブおよび guard-secrets フックと同じ）。
+何も出力されなければ問題なし（正規表現は CI の no-secrets ジョブおよび guard-secrets フックと同じ。`-z` は日本語の名前を引用符で囲ませず、見落とさないため）。
 
 ### 3. frontend（`frontend/package.json` がある場合・`frontend/` で実行）
 
@@ -43,11 +43,13 @@ npm run format:check && npm run lint && npm run typecheck && npm run test && npm
 
 ### 4. backend（`backend/go.mod` がある場合・`backend/` で実行）
 
+CI と同じ順（整形 → vet → テスト → ビルド）で回す。
+
 ```bash
-test -z "$(gofmt -l .)" && go vet ./... && go build ./...
+test -z "$(gofmt -l .)" && go vet ./...
 ```
 
-テストは DB 接続の有無で実行方法が変わる。
+続けてテスト。DB 接続の有無で実行方法が変わる。
 
 - ルートの `.env` に `TEST_DATABASE_URL` がある場合：DB を使うテストを含む。
   DB が起動していなければ `docker compose up -d --wait` を先に実行してよいか確認する。
@@ -62,6 +64,8 @@ test -z "$(gofmt -l .)" && go vet ./... && go build ./...
   ```bash
   go test ./...
   ```
+
+最後に `go build ./...`。
 
 ## 報告のしかた
 

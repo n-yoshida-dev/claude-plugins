@@ -129,6 +129,23 @@ if command -v cygpath >/dev/null 2>&1; then
   check "Windows の書き方でも、別の作業フォルダの DESIGN.md を見る" notice_has "DESIGN.md にあります" "$(cygpath -w "$REPO")" "$(cygpath -w "$WORK/repo-wt/frontend/src/App.tsx")" s36
 fi
 
+# 画面の種類でないファイル（文書など）では、場所の変換や git の照会をせずに終える。記録だけする偽の git を PATH の先頭に置いて数える
+mkdir -p "$WORK/gitspy"
+printf '#!%s\necho "git $*" >> "%s"\nexec "%s" "$@"\n' "$(command -v bash)" "$WORK/gitlog" "$(command -v git)" > "$WORK/gitspy/git"
+chmod +x "$WORK/gitspy/git"
+# 偽の git を通してフックを動かし、git が呼ばれた回数の記録を $WORK/gitlog に残す
+run_git_spy() {
+  : > "$WORK/gitlog"
+  jq -n --arg f "$2" --arg s "$3" '{tool_input: {file_path: $f}, session_id: $s}' |
+    PATH="$WORK/gitspy:$PATH" CLAUDE_PROJECT_DIR="$1" TMPDIR="$WORK/tmp" bash "$HOOK" > /dev/null
+}
+: > "$REPO/README.md"
+run_git_spy "$REPO" "$REPO/README.md" s40
+check "文書（.md）の編集では git を 1 回も呼ばない" test ! -s "$WORK/gitlog"
+run_git_spy "$REPO" "$REPO/frontend/src/App.tsx" s41
+check "画面のファイルでは今までどおり git で場所を調べる（偽の git の確かめ）" test -s "$WORK/gitlog"
+check "大文字の拡張子（.CSS）は今と同じく知らせない" silent "$APP" "$APP/frontend/src/INDEX.CSS" s42
+
 # --- 表 ---
 CONFIG="$PLUGIN/config/look-tools.json"
 check "表の道具に版がある" jq_true '.playwright.version and .impeccable.version and .designMd.version and .impeccable.license and .designMd.license' "$CONFIG"

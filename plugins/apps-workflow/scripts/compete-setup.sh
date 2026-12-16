@@ -75,6 +75,7 @@ done
 if [ ! -f "$brief" ] || [ ! -s "$brief" ]; then usage_error "ブリーフが無いか空です: $brief"; fi
 if [ ! -f "$parts" ] || [ ! -s "$parts" ]; then usage_error "節の一覧が無いか空です: $parts"; fi
 [ -f "$BASE_DENY" ] || usage_error "共通の「読ませない場所」の一覧がありません: $BASE_DENY"
+if [ ! -r "$BASE_DENY" ] || [ ! -s "$BASE_DENY" ]; then usage_error "共通の「読ませない場所」の一覧が読めないか空です: $BASE_DENY"; fi
 
 root="$(realpath -e -- "$root")" || usage_error "リポジトリのルートを解決できません: $root"
 root="$(windows_form "$root")"
@@ -158,11 +159,12 @@ for m in "${maker_list[@]}"; do
   printf '%s\t%s\n' "$tag" "$m" >> "$coord/workers.tsv" || write_error "書けません: $coord/workers.tsv"
 done
 
-# Codex に渡す「読ませない場所」の一覧
+# Codex に渡す「読ませない場所」の一覧。共通の一覧を写せなければ止める
+# （写し損ねても後ろの echo が成功すると、足した場所だけの一覧ができ、共通の読ませない場所が抜けたまま Codex に渡るため）
 for m in "${maker_list[@]}"; do
   out="$coord/deny-read-$m.txt"
+  cat -- "$BASE_DENY" > "$out" || write_error "共通の「読ませない場所」の一覧を写せません: $BASE_DENY → $out"
   {
-    cat -- "$BASE_DENY"
     echo ""
     echo "# compete-setup.sh が足した：ほかの作り手のフォルダ（案をお互いに見せないため）と、反論の置き場（ほかの作り手の答えを見せないため。依頼書は codex-run.sh が標準入力で渡す）"
     for o in "${maker_list[@]}"; do
@@ -171,10 +173,10 @@ for m in "${maker_list[@]}"; do
     echo "$run/rebuttal"
     echo "# 調整役のフォルダ（作り手と札・伏せ字の対応がある。scratchpad の外に作った場合も読ませないため）"
     echo "$coord"
-  } > "$out" || write_error "書けません: $out"
+  } >> "$out" || write_error "書けません: $out"
 done
+cat -- "$BASE_DENY" > "$coord/deny-read-judge.txt" || write_error "共通の「読ませない場所」の一覧を写せません: $BASE_DENY → $coord/deny-read-judge.txt"
 {
-  cat -- "$BASE_DENY"
   echo ""
   echo "# compete-setup.sh が足した：作り手のフォルダと反論の置き場と調整役のフォルダ（審査役が作り手を知らないため）、"
   echo "# ほかの審査役の判定の置き場（審査役どうしが独立に判定するため）"
@@ -182,7 +184,7 @@ done
   echo "$run/rebuttal"
   echo "$run/judges"
   echo "$coord"
-} > "$coord/deny-read-judge.txt" || write_error "書けません: $coord/deny-read-judge.txt"
+} >> "$coord/deny-read-judge.txt" || write_error "書けません: $coord/deny-read-judge.txt"
 mkdir -p -- "$run/rebuttal" "$run/judges" || write_error "フォルダを作れません: $run/rebuttal / $run/judges"
 
 cat -- "$coord/workers.tsv"

@@ -1,6 +1,6 @@
 ---
 name: compete
-description: 設計案・画面案のコンペを回す。同じブリーフから Opus・Fable（Agent ツール）と Codex（モデルは表 config/codex-models.json の用途 design / screen で決まる）が独立に 1 案ずつ作り、作り手を伏せて A・B・C… にし、作り手を知らない AI のレビュー役と審査役がおすすめを出し、利用者が節ごとに選ぶ。比較ページは非公開の Artifact。使う場面：見せ方や仕組みの方向が 2 つ以上考えられ、利用者の好みか設計判断が要るとき（小さな直し・答えが 1 つに決まるものには使わない）。始め方：利用者が /apps-workflow:compete <お題> と打ったら、そのまま始める。Claude の判断で使うときは、先に利用者へ 1 行で提案し（例「「コンペ」か「不要」とだけ返してください」）、OK をもらってから始める。ops・personal の中、ルートに data/ のあるリポジトリでは提案しない。コード実装のコンペは今はしない（判断文書「決定」節の問い 6）。
+description: 設計案・画面案のコンペ。見せ方や仕組みの方向が 2 つ以上あり、利用者の好みか設計判断が要るとき、Opus・Fable・Codex が独立に 1 案ずつ作り、作り手を伏せて比べ、利用者が節ごとに選ぶ。/apps-workflow:compete <お題> と打たれたらそのまま始める。Claude の判断で使うときは、先に 1 行で提案し（「コンペ」か「不要」で答えてもらう）、OK をもらってから始める。小さな直し・答えが 1 つに決まるもの・コードの実装・ops と personal・ルートに data/ のあるリポジトリには使わない。
 argument-hint: <お題（何を決めたいか）>
 ---
 
@@ -223,10 +223,10 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/compete-page.mjs" --run "$RUN" --out "$COORD
 2. ここで初めて `COORD/labels.local.tsv` と `COORD/workers.tsv` を読み、伏せ字と作り手を突き合わせる
 3. 利用者のリポジトリの作業ブランチに、`docs/design-candidates/<YYYY-MM-DD>-<題>/` を作って写す：
    `brief.md`・`parts.txt`・伏せた案（`A/` `B/` …）・`reviews/`・`judges/`・（あれば）反論・`checks.md`・`redactions.md`、と `README.md`。
-   `README.md` には、伏せ字と作り手の対応・利用者の選択（言葉のまま）・審査役 2 つのおすすめの要約・所要時間と使用量（`usage.tsv`。物差しが違うことを書く）・うまくいかなかったこと
+   `README.md` には、伏せ字と作り手の対応・利用者の選択（公開のリポジトリなら要旨、非公開なら言葉のまま。どちらか分からなければ要旨）・審査役 2 つのおすすめの要約・所要時間と使用量（`usage.tsv`。物差しが違うことを書く）・うまくいかなかったこと
 4. コミットの前に、写したファイルを `compete-check.sh` の禁止語と同じ語で検査する（`grep -rnF -f "$COORD/forbidden.txt" docs/design-candidates/<…>/`。一覧が無ければ省く）。
    生活の事実が入っていれば伏せ字にし、言葉そのものは PRIVATE.md に置く（apps の CLAUDE.md「個人情報の取り扱い」）
-5. 利用者の選択を `logs/decisions.md` に、利用者の言葉のまま書く（`/decide` で残す。言っていない理由を足さない）。
+5. 利用者の選択を `logs/decisions.md` に、3 と同じ決まり（公開なら要旨・非公開なら言葉のまま）で書く（`/decide` で残す。言っていない理由を足さない）。
    `TODO.md` の確認待ちの行を `[x]` にし、行末に「→ 答え：」と選択の要旨を書く
 6. 振り返り（お題・形・作り手と伏せ字・選ばれた案・所要時間と使用量・うまくいかなかったこと）は 3 の `README.md` に書く。
    手順の直し案があれば報告に書く（このスキルを直すかは利用者が決める。直すのは claude-plugins のリポジトリ）

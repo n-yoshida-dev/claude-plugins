@@ -121,6 +121,22 @@ git -C "$T/dataapp" init -q
 sh_run compete-setup.sh --kind design --root "$T/dataapp" --run "$T/run2" --coord "$T/coord2" --brief "$T/coord-src/brief.md" --parts "$T/coord-src/parts.txt"
 check "ルートに data/ のあるリポジトリは止める" status_is 2
 
+# 共通の「読ませない場所」の一覧を写せなければ止める（写し損ねても後ろの echo が成功すると、足した場所だけの一覧ができていた）。
+# 共通の一覧（codex-review-deny-read*.txt）を読むときだけ失敗する偽の cat を PATH の先頭に置く（ほかは本物に渡す）
+mkdir -p "$T/fake-cat"
+cat > "$T/fake-cat/cat" <<EOS
+#!$(command -v bash)
+for a in "\$@"; do
+  case "\$a" in *codex-review-deny-read*) echo "偽の cat：読めません" >&2; exit 1 ;; esac
+done
+exec "$(command -v cat)" "\$@"
+EOS
+chmod +x "$T/fake-cat/cat"
+PATH="$T/fake-cat:$PATH" sh_run compete-setup.sh --kind design --root "$REPO" --run "$T/run-nocat" --coord "$T/coord-nocat" --brief "$T/coord-src/brief.md" --parts "$T/coord-src/parts.txt"
+check "共通の一覧を写せなければ止める（終了コード 1）" status_is 1
+check "共通の一覧を写せなかったことを知らせる" err_has "共通の「読ませない場所」の一覧を写せません"
+check "共通の一覧を写せなければ審査役の一覧まで作らない" test ! -e "$T/coord-nocat/deny-read-judge.txt"
+
 echo "--- compete-brief.sh maker ---"
 
 sh_run compete-brief.sh maker "$RUN" "$tag_opus" claude
