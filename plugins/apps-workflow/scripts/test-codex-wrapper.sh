@@ -446,6 +446,57 @@ check "場所が 1 つも無い一覧は終了コード 2" status_is 2
 run --use review -s read-only -f "$T/prompt.md" -o "$T/out.md" -C "$T/work" --deny-read-list "$T/no-such.txt"
 check "一覧のファイルが無ければ終了コード 2" status_is 2
 
+# 読ませない場所の変換（realpath・cygpath）が 1 件でも欠けたら、codex を起動せずに終了コード 2。
+# 印（FAKEDROP）の付いた場所だけを変換し損ねる偽の realpath・cygpath を作る（印の無い呼び出しは本物に渡す）。
+#   FAKE_CONV_MODE=wrong … 印の場所を別の場所にして、失敗で終わる（1 件出して失敗）
+#   FAKE_CONV_MODE=drop  … 印の場所を出さずに、成功で終わる（件数が減る）
+make_fake_conv() {
+  local name="$1" real
+  real="$(command -v "$name")" || return 0
+  mkdir -p "$T/fake-conv-$name"
+  cat > "$T/fake-conv-$name/$name" <<EOS
+#!$(command -v bash)
+case " \$* " in *FAKEDROP*) ;; *) exec "$real" "\$@" ;; esac
+opts=(); paths=(); seen=0
+for a in "\$@"; do
+  if [ "\$seen" -eq 0 ]; then
+    if [ "\$a" = "--" ]; then seen=1; else opts+=("\$a"); fi
+  else
+    paths+=("\$a")
+  fi
+done
+rc=0
+for p in "\${paths[@]}"; do
+  case "\$p" in
+    *FAKEDROP*) if [ "\${FAKE_CONV_MODE:-}" = wrong ]; then echo "/fake-wrong"; rc=1; fi ;;
+    *) "$real" "\${opts[@]}" -- "\$p" || rc=1 ;;
+  esac
+done
+exit "\$rc"
+EOS
+  chmod +x "$T/fake-conv-$name/$name"
+}
+printf '%s\n' "$T/deny-ok-1" "$T/FAKEDROP-x" > "$T/deny-drop.txt"
+make_fake_conv realpath
+FAKE_CONV_MODE=wrong PATH="$T/fake-conv-realpath:$PATH" run --use review -s read-only -f "$T/prompt.md" -o "$T/out.md" -C "$T/work" --deny-read-list "$T/deny-drop.txt"
+check "読ませない場所の変換（realpath）が 1 件出して失敗したら終了コード 2" status_is 2
+check "読ませない場所の変換（realpath）が失敗したら codex を呼ばない" not_called
+FAKE_CONV_MODE=drop PATH="$T/fake-conv-realpath:$PATH" run --use review -s read-only -f "$T/prompt.md" -o "$T/out.md" -C "$T/work" --deny-read-list "$T/deny-drop.txt"
+check "読ませない場所の変換（realpath）で件数が減ったら終了コード 2" status_is 2
+check "読ませない場所の変換（realpath）で件数が減ったら codex を呼ばない" not_called
+if is_win; then
+  # Windows では realpath のあとに cygpath でも全部まとめて変換する
+  make_fake_conv cygpath
+  FAKE_CONV_MODE=drop PATH="$T/fake-conv-cygpath:$PATH" run --use review -s read-only -f "$T/prompt.md" -o "$T/out.md" -C "$T/work" --deny-read-list "$T/deny-drop.txt"
+  check "Windows で読ませない場所の変換（cygpath）で件数が減ったら終了コード 2" status_is 2
+  check "Windows で読ませない場所の変換（cygpath）で件数が減ったら codex を呼ばない" not_called
+  FAKE_CONV_MODE=wrong PATH="$T/fake-conv-cygpath:$PATH" run --use review -s read-only -f "$T/prompt.md" -o "$T/out.md" -C "$T/work" --deny-read-list "$T/deny-drop.txt"
+  check "Windows で読ませない場所の変換（cygpath）が 1 件出して失敗したら終了コード 2" status_is 2
+  check "Windows で読ませない場所の変換（cygpath）が失敗したら codex を呼ばない" not_called
+fi
+PATH="$T/fake-conv-realpath:$PATH" run --use review -s read-only -f "$T/prompt.md" -o "$T/out.md" -C "$T/work" --deny-read-list "$T/deny.txt"
+check "印の無い一覧は、偽の変換を通しても今までどおり渡せる（偽の変換の確かめ）" status_is 0
+
 # * と ! とリンクと重なり：偽のホームで確かめる
 FH="$T/fakehome"
 mkdir -p "$FH/a/inner" "$FH/keep" "$T/elsewhere"
@@ -614,10 +665,19 @@ echo "--- codex-run.sh：codex の失敗 ---"
 
 printf '前の結果\n' > "$T/keep.md"
 FAKE_EXIT=3 run --use review -s read-only -f "$T/prompt.md" -o "$T/keep.md" -C "$T/work"
-check "codex の終了コードを返す" status_is 3
+check "codex が起動したあとの失敗は終了コード 1（codex の番号によらない）" status_is 1
+check "codex の終了コードは標準エラーの文に残す" stderr_has '終了コード 3'
 check "失敗したら -o のファイルを書き換えない" test "$(cat "$T/keep.md")" = "前の結果"
 check "失敗の理由を標準エラーに出す" stderr_has '偽の失敗'
 check "失敗しても一時フォルダを残さない" test -z "$(ls -A "$T/tmp")"
+
+# codex が 2 や 7 で終わっても、起動前の指定の誤り（2）と取り違えないよう 1 を返す
+FAKE_EXIT=2 run --use review -s read-only -f "$T/prompt.md" -o "$T/keep.md" -C "$T/work"
+check "codex が 2 で終わっても終了コード 1" status_is 1
+check "codex が 2 で終わったことを標準エラーの文に残す" stderr_has '終了コード 2'
+FAKE_EXIT=7 run --use review -s read-only -f "$T/prompt.md" -o "$T/keep.md" -C "$T/work"
+check "codex が 7 で終わっても終了コード 1" status_is 1
+check "codex が 7 で終わっても -o のファイルを書き換えない" test "$(cat "$T/keep.md")" = "前の結果"
 
 FAKE_EMPTY=1 run --use review -s read-only -f "$T/prompt.md" -o "$T/keep.md" -C "$T/work"
 check "返答が空なら終了コード 1" status_is 1
@@ -666,6 +726,49 @@ check "知らない指定は終了コード 2" status_is 2
 
 run --use review -s read-only -f "$T/prompt.md" -o
 check "値の欠けた指定は終了コード 2" status_is 2
+
+# -o と --events が同じ場所、またはどちらかが入力と同じ場所なら、起動の前に止める（書き出しで先に中身が消えるため）
+printf '前の結果\n' > "$T/same.md"
+(cd "$T" && run --use review -s read-only -f prompt.md -o same.md --events "$T/same.md")
+check "-o と --events が同じ場所なら終了コード 2（相対と絶対の書き方が違っても）" status_is 2
+check "-o と --events が同じ場所なら codex を呼ばない" not_called
+check "-o と --events が同じ場所なら -o のファイルを残す" test "$(cat "$T/same.md")" = "前の結果"
+cp "$T/prompt.md" "$T/prompt-same.md"
+run --use review -s read-only -f "$T/prompt-same.md" -o "$T/prompt-same.md"
+check "-o が依頼書と同じ場所なら終了コード 2" status_is 2
+check "-o が依頼書と同じ場所なら codex を呼ばない" not_called
+check "-o が依頼書と同じ場所なら依頼書を残す" cmp -s "$T/prompt.md" "$T/prompt-same.md"
+run --use review -s read-only -f "$T/prompt-same.md" -o "$T/out.md" --events "$T/prompt-same.md"
+check "--events が依頼書と同じ場所なら終了コード 2" status_is 2
+check "--events が依頼書と同じ場所なら codex を呼ばない" not_called
+check "--events が依頼書と同じ場所なら依頼書を残す" cmp -s "$T/prompt.md" "$T/prompt-same.md"
+cp "$T/schema.json" "$T/schema-same.json"
+run --use review -s read-only -f "$T/prompt.md" -o "$T/schema-same.json" --schema "$T/schema-same.json"
+check "-o が --schema と同じ場所なら終了コード 2" status_is 2
+printf 'png' > "$T/shot-same.png"
+run --use screen -s read-only -f "$T/prompt.md" -o "$T/out.md" --events "$T/shot-same.png" -i "$T/shot-same.png"
+check "--events が画像と同じ場所なら終了コード 2" status_is 2
+check "--events が画像と同じ場所なら codex を呼ばない" not_called
+
+# Windows の書き方（C:\… と C:/…）のファイル・フォルダの指定も、絶対の場所として受ける（日本語・空白入りも）。
+# 以前は / で始まる形しか絶対の場所と見ず、-C C:/work/app が「今いるフォルダ/C:/work/app」になっていた。
+# cygpath がある所（Windows の Git Bash）でだけ流す（Linux には cygpath が無く、C:\… の形は来ないため）
+if command -v cygpath >/dev/null 2>&1; then
+  JP="$T/日本語 と空白"
+  mkdir -p "$JP/作業 フォルダ"
+  cp "$T/prompt.md" "$JP/依頼 書.md"
+  run --use review -s read-only -f "$(cygpath -w "$JP/依頼 書.md")" -o "$(cygpath -w "$JP/結果 1.md")" -C "$(cygpath -m "$JP/作業 フォルダ")"
+  check "Windows の書き方（C:\\… と C:/…）の指定を絶対の場所として受ける" status_is 0
+  check "Windows の書き方の -C の場所で codex が動く" test "$(cygpath -m -l "$(cat "$FAKE/cwd")")" = "$(cygpath -m -l "$JP/作業 フォルダ")"
+  check "Windows の書き方の -o に返答を置く" test "$(cat "$JP/結果 1.md")" = "偽の返答"
+  check "Windows の書き方の -f の中身が標準入力に届く" cmp -s "$T/prompt.md" "$FAKE/stdin"
+  (cd "$T/work" && run --use review -s read-only -f "$(cygpath -m "$T/prompt.md")" -o "$(cygpath -m "$T/out-cform.md")")
+  check "C:/… の形の -f と -o は、今いるフォルダに付け足さない" test "$(cat "$T/out-cform.md")" = "偽の返答"
+  printf '前の結果\n' > "$T/same-win.md"
+  run --use review -s read-only -f "$T/prompt.md" -o "$(cygpath -w "$T/same-win.md")" --events "$T/same-win.md"
+  check "Windows では -o（C:\\…）と --events（/tmp/…）の書き方が違っても、同じ場所なら終了コード 2" status_is 2
+  check "Windows では書き方が違っても、同じ場所なら codex を呼ばない" not_called
+fi
 
 echo "--- codex-run.sh：画像を添える（-i） ---"
 

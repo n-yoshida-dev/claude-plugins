@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: 人間が Claude Code に任せた開発の状況（進捗・あなた待ち・今のタスク・CI・最近の変更）を 1 画面で見る「開発ダッシュボード」を、そのリポジトリ用に作る・直す。「ダッシュボードを作りたい」「開発状況を見える化したい」「観測画面がほしい」「dashboard を足して」と言われたら呼ぶ。設計方針・手順・テンプレート（update.mjs / index.html）を持っていて、リポジトリごとの固有指標だけを書き足せば数十分で出せる。
+description: 任せた開発の状況（進捗・あなた待ち・今のタスク・CI・最近の変更）を 1 画面で見る「開発ダッシュボード」を、そのリポジトリ用に作る・直す。「ダッシュボードを作りたい」「開発状況を見える化したい」「観測画面がほしい」「dashboard を足して」と言われたら呼ぶ。
 ---
 
 # 開発ダッシュボード（作り方の手順）
@@ -81,11 +81,11 @@ node dashboard/update.mjs --serve --port 8791  # 配信。--open は付けない
 curl -s -X POST http://127.0.0.1:8791/update   # {"ok":true,...}
 ```
 
-ヘッドレス Chromium があれば（`ls ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell`）、
+Playwright のヘッドレス Chromium があれば（`ls ~/AppData/Local/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe`）、
 560px（ボードで見る幅）と 1280px で撮って見る。無ければ `--dump-dom` 相当の確認をせず、ユーザーに開いてもらう。
 
 ```bash
-C=$(ls ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell | tail -1)
+C=$(ls ~/AppData/Local/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe | tail -1)
 "$C" --headless --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000 --window-size=1280,1400 --screenshot=/tmp/pc.png http://127.0.0.1:8791/
 "$C" --headless --no-sandbox --disable-gpu --hide-scrollbars --virtual-time-budget=4000 --window-size=560,1600 --screenshot=/tmp/board.png http://127.0.0.1:8791/
 ```

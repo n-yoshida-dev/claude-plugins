@@ -4,7 +4,8 @@
 # 使い方： bash test-check-edited.sh
 # 本物の npm・npx は呼ばない。呼ばれた引数を記録するだけの偽の npm・npx を PATH の先頭に置く
 # 確かめること：lint スクリプトの中身に合わせて oxlint か eslint を呼び分けるか（oxlint のアプリで eslint を呼んで毎回失敗していたため）、
-#               失敗したときだけ知らせるか、対象の外のファイルで何もしないか
+#               失敗したときだけ知らせるか、対象の外のファイルで何もしないか、対象の外の種類で git を呼ばないか、
+#               型の検査と lint を同時に走らせるか、道具が無いときに「未検査」と分けて知らせるか
 # 出力：  1 件ごとに ok / NG。NG が 1 件でもあれば exit 1
 set -uo pipefail
 
@@ -25,12 +26,30 @@ check() {
   fi
 }
 
-# 偽の npm・npx：引数を記録し、FAKE_FAIL に書いた語が引数にあれば失敗する
+# 偽の npm・npx・go：引数を記録し、FAKE_FAIL に書いた語が引数にあれば失敗する。
+# FAKE_MISSING に書いた語が引数にあれば、npx --no-install で道具が入っていないときの npm の文を出して失敗する。
+# FAKE_SYNC にフォルダがあれば、typecheck は lint が終わった印を 5 秒まで待ち、間に合えば「同時」と記録する（lint は印を置く）
 mkdir -p "$WORK/bin"
-for cmd in npm npx; do
+for cmd in npm npx go; do
   cat > "$WORK/bin/$cmd" <<'EOF'
 #!/usr/bin/env bash
 echo "$(basename "$0") $*" >> "$FAKE_LOG"
+if [ -n "${FAKE_SYNC:-}" ]; then
+  case " $* " in
+    *" typecheck "*)
+      i=0
+      while [ "$i" -lt 50 ]; do
+        if [ -e "$FAKE_SYNC/lint-done" ]; then echo "同時" >> "$FAKE_LOG"; break; fi
+        sleep 0.1
+        i=$((i + 1))
+      done
+      ;;
+    *" oxlint "*|*" eslint "*) : > "$FAKE_SYNC/lint-done" ;;
+  esac
+fi
+for word in ${FAKE_MISSING:-}; do
+  case " $* " in *" $word "*) echo "npm error npx canceled due to missing packages and no YES option: [\"$word@0.0.0\"]"; exit 1 ;; esac
+done
 for word in ${FAKE_FAIL:-}; do
   case " $* " in *" $word "*) printf '\033[91m偽の %s のエラー\033[0m\n' "$word"; exit 1 ;; esac
 done
@@ -42,17 +61,42 @@ done
 # アプリの形を作る。$1 は package.json の scripts（JSON）
 make_app() {
   local dir="$WORK/app-$RANDOM"
-  mkdir -p "$dir/frontend/src"
+  mkdir -p "$dir/frontend/src" "$dir/frontend/node_modules"
   jq -n --argjson s "$1" '{scripts: $s}' > "$dir/frontend/package.json"
   echo "$dir"
 }
 
-# フックを動かす。出力（知らせの JSON か空）を返し、偽のコマンドの記録を $WORK/log に残す
+# フックを動かす。出力（知らせの JSON か空）を返し、偽のコマンドの記録を $WORK/log に残す。
+# 4 つ目は偽の道具が「入っていない」とする語（FAKE_MISSING）
 run_hook() {
-  local project="$1" file="$2" fail="${3:-}"
+  local project="$1" file="$2" fail="${3:-}" missing="${4:-}"
   : > "$WORK/log"
   jq -n --arg f "$file" '{tool_input: {file_path: $f}}' |
-    PATH="$WORK/bin:$PATH" FAKE_LOG="$WORK/log" FAKE_FAIL="$fail" CLAUDE_PROJECT_DIR="$project" bash "$HOOK"
+    PATH="$WORK/bin:$PATH" FAKE_LOG="$WORK/log" FAKE_FAIL="$fail" FAKE_MISSING="$missing" CLAUDE_PROJECT_DIR="$project" bash "$HOOK"
+}
+
+# 道具を絞った PATH の置き場を作る。フックと偽の道具が使う基本の命令だけを、本物を呼ぶ小さな台本で置く
+# （npm・npx・go の本物は入れない）。$1 は置き場の名前、続きは $WORK/bin から写す偽の道具の名前
+BASH_ABS="$(command -v bash)"
+make_narrow_path() {
+  local dir="$WORK/$1" c real
+  shift
+  mkdir -p "$dir"
+  for c in bash cat jq dirname basename git sed head grep mktemp rm cygpath sleep; do
+    real="$(command -v "$c")" || continue
+    printf '#!%s\nexec "%s" "$@"\n' "$BASH_ABS" "$real" > "$dir/$c"
+    chmod +x "$dir/$c"
+  done
+  for c in "$@"; do cp "$WORK/bin/$c" "$dir/$c"; done
+  echo "$dir"
+}
+
+# 道具を絞った PATH でフックを動かす（$1 が PATH の置き場）
+run_hook_narrow() {
+  local narrow="$1" project="$2" file="$3" fail="${4:-}"
+  : > "$WORK/log"
+  jq -n --arg f "$file" '{tool_input: {file_path: $f}}' |
+    PATH="$narrow" FAKE_LOG="$WORK/log" FAKE_FAIL="$fail" CLAUDE_PROJECT_DIR="$project" "$BASH_ABS" "$HOOK"
 }
 
 # 記録に指定の呼び出しがあるか
@@ -73,6 +117,19 @@ out_has() {
 # 知らせが出ていないか
 out_empty() {
   [ ! -s "$WORK/out" ]
+}
+
+# 知らせの文に指定の文字列が無いか
+out_lacks() {
+  ! grep -qF -- "$1" < <(jq -r '.hookSpecificOutput.additionalContext' "$WORK/out")
+}
+
+# 知らせの文で、$1 が $2 より前の行に出るか
+out_before() {
+  local a b
+  a=$(jq -r '.hookSpecificOutput.additionalContext' "$WORK/out" | grep -nF -- "$1" | head -n 1 | cut -d: -f1)
+  b=$(jq -r '.hookSpecificOutput.additionalContext' "$WORK/out" | grep -nF -- "$2" | head -n 1 | cut -d: -f1)
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
 }
 
 OX=$(make_app '{"lint":"oxlint","typecheck":"tsc -b --noEmit"}')
@@ -131,7 +188,7 @@ check "frontend/ があれば、直下に package.json（typecheck・lint 付き
 # サイトがリポジトリ直下にあるアプリ（portfolio の形：frontend/ が無く、直下に package.json）
 make_root_site() {
   local dir="$WORK/site-$RANDOM"
-  mkdir -p "$dir/src/pages"
+  mkdir -p "$dir/src/pages" "$dir/node_modules"
   jq -n --argjson s "$1" '{scripts: $s}' > "$dir/package.json"
   echo "$dir"
 }
@@ -202,6 +259,79 @@ if command -v cygpath >/dev/null 2>&1; then
   run_hook "$(cygpath -w "$REPO")" "$(cygpath -w "$OTHER/frontend/src/a.ts")" > "$WORK/out"
   check "Windows の書き方でも、別のリポジトリのファイルでは何も呼ばない" bash -c "[ ! -s '$WORK/log' ]"
 fi
+
+# 対象の外の種類（文書など）では、場所の変換や git の照会をせずに終える。記録だけする偽の git を PATH の先頭に置いて数える
+mkdir -p "$WORK/gitspy"
+REAL_GIT="$(command -v git)"
+printf '#!%s\necho "git $*" >> "%s"\nexec "%s" "$@"\n' "$BASH_ABS" "$WORK/gitlog" "$REAL_GIT" > "$WORK/gitspy/git"
+chmod +x "$WORK/gitspy/git"
+run_git_spy() {
+  : > "$WORK/gitlog"
+  jq -n --arg f "$2" '{tool_input: {file_path: $f}}' |
+    PATH="$WORK/gitspy:$WORK/bin:$PATH" FAKE_LOG="$WORK/log" CLAUDE_PROJECT_DIR="$1" bash "$HOOK" > /dev/null
+}
+: > "$REPO/README.md"
+run_git_spy "$REPO" "$REPO/README.md"
+check "文書（.md）の編集では git を 1 回も呼ばない" test ! -s "$WORK/gitlog"
+run_git_spy "$REPO" "$REPO/frontend/src/a.ts"
+check "対象の種類（.ts）では今までどおり git で場所を調べる（偽の git の確かめ）" test -s "$WORK/gitlog"
+run_hook "$OX" "$OX/frontend/src/App.TSX" > "$WORK/out"
+check "大文字の拡張子（.TSX）は今と同じく対象にしない" bash -c "[ ! -s '$WORK/log' ]"
+
+# 型の検査と lint を同時に走らせる（型の検査は lint が終わった印を待つ。順に走らせると 5 秒待って「同時」が記録されない）
+SYNC="$WORK/sync"
+mkdir -p "$SYNC"
+: > "$WORK/log"
+jq -n --arg f "$OX/frontend/src/App.tsx" '{tool_input: {file_path: $f}}' |
+  PATH="$WORK/bin:$PATH" FAKE_LOG="$WORK/log" FAKE_SYNC="$SYNC" CLAUDE_PROJECT_DIR="$OX" bash "$HOOK" > "$WORK/out"
+check "型の検査と lint を同時に走らせる" called "同時"
+check "同時に走らせても、どれも通れば知らせない" out_empty
+run_hook "$OX" "$OX/frontend/src/App.tsx" "typecheck oxlint" > "$WORK/out"
+check "型と lint の両方が失敗したら、両方を知らせる（型）" out_has "[typecheck 失敗]"
+check "型と lint の両方が失敗したら、両方を知らせる（lint）" out_has "[oxlint 失敗]"
+check "知らせは型 → lint の順" out_before "[typecheck 失敗]" "[oxlint 失敗]"
+check "誤りの知らせの文は今までと同じ" out_has "編集後の自動チェックでエラーが出ました。続行前に修正してください。"
+
+# 道具が見つからないときは「未検査」と知らせ、「続行前に修正してください」を付けない
+NONPM=$(make_narrow_path narrow-nonpm npx)
+run_hook_narrow "$NONPM" "$OX" "$OX/frontend/src/App.tsx" > "$WORK/out"
+check "npm が無ければ「[未検査] npm が見つからない」と知らせる" out_has "[未検査] npm が見つからない"
+check "npm が無いだけなら「続行前に修正してください」を付けない" out_lacks "続行前に修正してください"
+check "npm が無くても lint は回す" called "npx --no-install oxlint"
+NOTOOLS=$(make_narrow_path narrow-none)
+run_hook_narrow "$NOTOOLS" "$NOLINT" "$NOLINT/frontend/src/a.ts" > "$WORK/out"
+check "npx が無ければ「[未検査] npx が見つからない」と知らせる" out_has "[未検査] npx が見つからない"
+check "npx が無いだけなら「続行前に修正してください」を付けない" out_lacks "続行前に修正してください"
+run_hook "$OX" "$OX/frontend/src/App.tsx" "" "oxlint" > "$WORK/out"
+check "npx --no-install で lint の道具が入っていなければ「[未検査] oxlint が見つからない」" out_has "[未検査] oxlint が見つからない"
+check "lint の道具が入っていないだけなら「続行前に修正してください」を付けない" out_lacks "続行前に修正してください"
+run_hook "$NOLINT" "$NOLINT/frontend/src/a.ts" "" "tsc" > "$WORK/out"
+check "npx --no-install で tsc が入っていなければ「[未検査] tsc が見つからない」" out_has "[未検査] tsc が見つからない"
+check "tsc が入っていないだけなら「[tsc --noEmit 失敗]」にしない" out_lacks "[tsc --noEmit 失敗]"
+run_hook "$OX" "$OX/frontend/src/App.tsx" "typecheck" "oxlint" > "$WORK/out"
+check "誤りと未検査が両方あれば、誤りを知らせる" out_has "[typecheck 失敗]"
+check "誤りと未検査が両方あれば、誤りに「続行前に修正してください」を付ける" out_has "続行前に修正してください"
+check "誤りと未検査が両方あれば、未検査も分けて知らせる" out_has "[未検査] oxlint が見つからない"
+check "誤りと未検査が両方あれば、誤り → 未検査の順" out_before "[typecheck 失敗]" "[未検査] oxlint が見つからない"
+
+# npm run 経由の型の検査は、依存が入っていないと必ず失敗する。コードの誤りと取り違えない
+NODEPS=$(make_app '{"typecheck":"tsc -b --noEmit"}')
+rmdir "$NODEPS/frontend/node_modules"
+run_hook "$NODEPS" "$NODEPS/frontend/src/a.ts" "typecheck" > "$WORK/out"
+check "node_modules が無くて typecheck が失敗したら「[未検査] node_modules が無い」" out_has "[未検査] node_modules が無い"
+check "node_modules が無いだけなら「続行前に修正してください」を付けない" out_lacks "続行前に修正してください"
+
+# Go：go が無ければ未検査、go vet が失敗したら誤り
+GOAPP="$WORK/goapp"
+mkdir -p "$GOAPP/backend"
+: > "$GOAPP/backend/go.mod"
+run_hook_narrow "$NOTOOLS" "$GOAPP" "$GOAPP/backend/main.go" > "$WORK/out"
+check "go が無ければ「[未検査] go が見つからない」と知らせる" out_has "[未検査] go が見つからない"
+check "go が無いだけなら「続行前に修正してください」を付けない" out_lacks "続行前に修正してください"
+run_hook "$GOAPP" "$GOAPP/backend/main.go" "vet" > "$WORK/out"
+check "go vet が失敗したら知らせる" out_has "[go vet 失敗]"
+run_hook "$GOAPP" "$GOAPP/backend/main.go" > "$WORK/out"
+check "go vet が通れば知らせない" out_empty
 
 echo
 if [ "$failures" -gt 0 ]; then
